@@ -1,0 +1,9 @@
+[tool.kiriwake]
+adapter = "pytest"
+source = ["shop"]
+
+[tool.kiriwake.gate]
+max_largest_group = 8
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

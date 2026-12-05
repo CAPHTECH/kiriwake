@@ -1,0 +1,94 @@
+name: kiriwake
+description: >-
+  Find code your tests cannot tell apart when they fail, show it on the pull request,
+  and optionally fail the job when it gets worse.
+branding:
+  icon: git-branch
+  color: blue
+
+inputs:
+  working-directory:
+    description: Project root (where kiriwake.toml or pyproject.toml lives).
+    default: "."
+  package:
+    description: >-
+      pip requirement for kiriwake itself. Default installs from this action's own
+      checkout, so the version always matches the action ref you pinned.
+    default: ""
+  extras:
+    description: Extras to install (python, treesitter, all).
+    default: "all"
+  changed-since:
+    description: >-
+      Git ref to compare with. Scopes annotations and the gate to files changed since it.
+      Default: the PR's base branch on pull_request events, nothing otherwise.
+    default: ""
+  gate:
+    description: "true: fail the job when a [gate] limit in kiriwake.toml is crossed."
+    default: "true"
+  sarif:
+    description: Write SARIF to this path (upload it with github/codeql-action/upload-sarif).
+    default: ""
+  report:
+    description: Write the Markdown report to this path (e.g. for a PR comment step).
+    default: "kiriwake-report.md"
+  annotations:
+    description: "true: show groups as annotations on the changed lines."
+    default: "true"
+  args:
+    description: Extra arguments for the test runner (passed after --).
+    default: ""
+
+outputs:
+  report:
+    description: Path of the Markdown report.
+    value: ${{ steps.run.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install kiriwake
+      shell: bash
+      env:
+        KW_PACKAGE: ${{ inputs.package }}
+        KW_EXTRAS: ${{ inputs.extras }}
+        KW_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        if [ -n "$KW_PACKAGE" ]; then
+          python -m pip install --disable-pip-version-check -q "$KW_PACKAGE"
+        else
+          python -m pip install --disable-pip-version-check -q "${KW_ACTION_PATH}[${KW_EXTRAS}]"
+        fi
+
+    - name: Run kiriwake
+      id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        KW_CHANGED: ${{ inputs.changed-since }}
+        KW_BASE: ${{ github.base_ref }}
+        KW_GATE: ${{ inputs.gate }}
+        KW_SARIF: ${{ inputs.sarif }}
+        KW_REPORT: ${{ inputs.report }}
+        KW_ANN: ${{ inputs.annotations }}
+        KW_ARGS: ${{ inputs.args }}
+      run: |
+        set -uo pipefail
+        cmd=(kiriwake ci --report "$KW_REPORT")
+        ref="$KW_CHANGED"
+        if [ -z "$ref" ] && [ -n "$KW_BASE" ]; then
+          git fetch --no-tags --depth=200 origin "$KW_BASE" >/dev/null 2>&1 || true
+          ref="origin/$KW_BASE"
+        fi
+        [ -n "$ref" ] && cmd+=(--changed-since "$ref")
+        [ -n "$KW_SARIF" ] && cmd+=(--sarif "$KW_SARIF")
+        [ "$KW_ANN" != "true" ] && cmd+=(--no-annotations)
+        [ "$KW_GATE" != "true" ] && cmd+=(--no-gate)
+        if [ -n "$KW_ARGS" ]; then
+          # shellcheck disable=SC2206
+          extra=($KW_ARGS)
+          cmd+=(-- "${extra[@]}")
+        fi
+        echo "report=$KW_REPORT" >> "$GITHUB_OUTPUT"
+        "${cmd[@]}"

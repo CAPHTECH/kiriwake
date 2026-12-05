@@ -1,0 +1,2 @@
+adapter = "cargo"
+source = ["src"]
