@@ -1,10 +1,10 @@
-# kiriwake（切り分け）
+# kiriwake
 
-テストが落ちたときに **どこが原因か区別できないコード** を見つけ、区別するためのテストの書き方を提案するツールです。
+kiriwake finds **code your tests cannot tell apart when they fail**, and suggests the tests that would.
 
-テストごとにどの行を実行したかを記録し、制御フローで区切ったブロックのうち **いつも同じテストの組にしか実行されないもの** を「組」としてまとめます。組の中のどれかにバグがあっても、テストの結果からはどれが原因か区別できません。kiriwake は組ごとに、片方だけを通す入力条件（分岐の反対側、呼び出し元の条件など）を示します。人もAIエージェントも、その条件どおりのテストを足せば組が分かれます。
+It records which lines each test runs and splits the code into blocks along its control flow. Blocks that are **always run by exactly the same set of tests** form a *group*: if one of them has a bug, the test results cannot say which one. For each group, kiriwake shows input conditions that reach one block but not another (the other side of a branch, a condition at a caller, and so on). Whether a person or an AI agent writes the test, adding one that meets such a condition splits the group.
 
-テストが落ちたあとは、**次に動かす・書くと最も候補が絞れるテスト** を情報量（期待エントロピー減少）で選びます（`kiriwake next`）。正しい期待値が分からないコードには、**メタモルフィック関係**（「カートの並び順を変えても合計は同じ」「食品以外を足してもまとめ買い割引は変わらない」のように、2回の実行結果どうしの関係）をコードの分岐から提案します。
+After a test fails, `kiriwake next` picks the test to run or write next that **narrows the suspects the most**, by information gain (expected entropy reduction). For code whose correct output is unknown, it proposes **metamorphic relations** from the code's branches: relations between the results of two runs, such as "reordering the cart does not change the total" or "adding a non-food item does not change the bulk discount".
 
 ```
 $ kiriwake collect && kiriwake suggest --top 1
@@ -17,98 +17,100 @@ Tests: `tests/test_checkout.py::test_coupons`
 ...
 ```
 
-## 対応言語
+## Supported languages
 
-| 言語 | テスト実行 | ブロック分割 | 状態 |
+| Language | Test run | Blocks | Status |
 |---|---|---|---|
-| Python | pytest（3.12+ は `sys.monitoring`、未満は coverage.py） | ast | 動作確認済み |
-| JavaScript | Jest（istanbul の文カウンタをテストごとに差分） | tree-sitter | 動作確認済み |
-| TypeScript / TSX | Jest | tree-sitter | 分割はテスト済み。ts-jest 等での収集は未確認 |
-| Go | `go test`（テストごとに1プロセス、cover profile） | tree-sitter | 動作確認済み |
-| Rust | `cargo test`（`-C instrument-coverage`、テストごとに1プロセス。cargo のプラグイン不要） | tree-sitter | 動作確認済み |
-| その他 | `command` アダプタ（テスト一覧と1テストの実行コマンドを書く。LCOV か Go 形式） | 行の並び（近似） | LCOV 経路は確認済み |
+| Python | pytest (`sys.monitoring` on 3.12+, coverage.py below) | ast | Verified |
+| JavaScript | Jest (istanbul statement counters, diffed per test) | tree-sitter | Verified |
+| TypeScript / TSX | Jest | tree-sitter | Block splitting tested; collection with ts-jest etc. not verified |
+| Go | `go test` (one process per test, cover profile) | tree-sitter | Verified |
+| Rust | `cargo test` (`-C instrument-coverage`, one process per test; no cargo plugin needed) | tree-sitter | Verified |
+| Other | `command` adapter (you give the command that lists tests and the one that runs a test; LCOV or Go format) | Runs of lines (approximate) | LCOV path verified |
 
-マトリクス（どのテストがどの行を通ったか）は公開 JSON 形式なので、他のツールで作ったものも読めます（[docs/matrix-format.md](docs/matrix-format.md)）。
+The matrix (which test ran which lines) is a public JSON format, so matrices made by other tools can be read too ([docs/matrix-format.md](docs/matrix-format.md)).
 
-## インストール
+## Install
 
-Python 3.10 以上（3.11・3.12・3.13 で確認）。テストを動かす環境に入れてください。
+Python 3.10 or later (checked on 3.11, 3.12 and 3.13). Install it in the environment that runs your tests.
 
 ```bash
-pip install "kiriwake[all]"          # pytest用 + JS/TS/Go/Rust の構文解析
-pip install "kiriwake[python]"       # Python だけ
-pip install "kiriwake[treesitter]"   # JS/TS/Go/Rust の構文解析だけ（Jest・Go・Rust プロジェクト向け）
+pip install "kiriwake[all]"          # pytest support + JS/TS/Go/Rust parsing
+pip install "kiriwake[python]"       # Python only
+pip install "kiriwake[treesitter]"   # JS/TS/Go/Rust parsing only (for Jest, Go and Rust projects)
 ```
 
-Rust では加えて `rustup component add llvm-tools-preview` が必要です。
+Rust also needs `rustup component add llvm-tools-preview`.
 
-PyPI にはまだ公開していません。GitHub から版を指定して入れます（リポジトリへのアクセス権が要ります）:
+kiriwake is not on PyPI yet. Install a tagged version from GitHub (you need access to the repository):
 
 ```bash
 pip install "kiriwake[all] @ git+https://github.com/CAPHTECH/kiriwake@v0.2.0"
 ```
 
-## 使い方
+## Usage
 
 ```bash
-kiriwake init        # テストの種類を判定して kiriwake.toml を書く
-kiriwake collect     # テストを1回実行して、テストごとのカバレッジを記録
-kiriwake suggest     # 分けるべき組と、分ける入力条件（--format json / sarif / github）
-kiriwake collect --merge .kiriwake/matrix.json -- tests/test_new.py   # 足したテストだけ流して行列に足す
-kiriwake localize    # 落ちているテストがあるとき、怪しいコードの順位（例外が通った行・--changed-since で同点を崩す）
-kiriwake next        # 落ちたあと、次に動かす既存テスト・書くべきテストを情報量順に（--baseline 全テストの行列, --run K）
-kiriwake check before.json after.json --require-split 1   # テストを足して組が分かれたか
-kiriwake probe       # テストが通るのに確かめていない箇所（Python は AST 変異を並列で高速走査。Rust / Go / JS / TS も対応）
-kiriwake metrics     # 診断しやすさの指標（JSON）
-kiriwake rank FILE:LINE   # その行のブロックが怪しさの何位か（評価用）
-kiriwake ci          # CI用: 収集 → レポート → 品質ゲート
-kiriwake skill       # AIエージェント向け skill を .claude/skills/kiriwake/ に書き出す
-kiriwake mcp         # AIエージェント向け MCP サーバ（stdio）
+kiriwake init        # detect the kind of tests and write kiriwake.toml
+kiriwake collect     # run the tests once and record per-test coverage
+kiriwake suggest     # groups to split and the input conditions that split them (--format json / sarif / github)
+kiriwake collect --merge .kiriwake/matrix.json -- tests/test_new.py   # run only the added tests and merge them into the matrix
+kiriwake localize    # with failing tests: suspicious code, ranked (ties broken by traceback lines and --changed-since)
+kiriwake next        # after a failure: existing tests to run and tests to write, by information gain (--baseline full matrix, --run K)
+kiriwake check before.json after.json --require-split 1   # did the added tests split the groups?
+kiriwake probe       # code the tests run but do not check (Python: parallel in-memory AST mutation; also Rust / Go / JS / TS)
+kiriwake metrics     # diagnosability metrics (JSON)
+kiriwake rank FILE:LINE   # where that line's block ranks by suspicion (for evaluation)
+kiriwake ci          # for CI: collect -> report -> quality gate
+kiriwake skill       # write the AI agent skill to .claude/skills/kiriwake/
+kiriwake mcp         # MCP server for AI agents (stdio)
 ```
 
-`--lang ja` で日本語表示（環境変数 `LANG=ja_*` なら自動）。
+`--lang ja` switches the output to Japanese (automatic when `LANG=ja_*`).
 
-終了コード: 0 正常 / 1 ゲート不合格・分割不足 / 2 使い方や設定の誤り / 3 テストの実行や収集に失敗 / 4 内部エラー。
+Exit codes: 0 OK / 1 gate failed or not enough splits / 2 usage or configuration error / 3 running or collecting the tests failed / 4 internal error.
 
-## 開発プロセスへの組み込み
+## Using it in your development process
 
-- **PRごとのCI**: GitHub Action を同梱。変更したファイルに関わる組だけを PR の行に注釈し、ステップサマリと SARIF を出します。`[gate]` の上限を超えたら失敗させられます。→ [docs/ci.md](docs/ci.md)
-- **AIエージェント**: `claude mcp add kiriwake -- kiriwake mcp` で Claude Code などから使えます。「記録 → 提案 → テスト追加 → 再記録 → 分かれたか確認」をエージェントが自分で回せます。→ [docs/agents.md](docs/agents.md)
-- **AIエージェント向け skill**: `kiriwake skill` で [skills/kiriwake/SKILL.md](skills/kiriwake/SKILL.md) をプロジェクトの `.claude/skills/kiriwake/` に書き出します（`--dest` で別の場所、`--print` で表示だけ）。置いておくと、テストを書くときと落ちたときに、エージェントが自分で kiriwake を使う手順を読み込みます。4言語のメタモルフィックテストの書き方例つき。
-- **バグ修正の前**: テストが落ちたら `kiriwake next` で原因の候補がどれだけ残っているかを見て、候補を最も絞れるテストを先に動かす・書くことができます。夜間の全テストの行列を `--baseline` に渡すと、まだ動かしていない既存テストが候補になります。
+- **CI on every PR**: a GitHub Action is included. It annotates only the groups that touch the changed files on the PR's lines, and writes a step summary and SARIF. It can fail the build when the `[gate]` limits are exceeded. → [docs/ci.md](docs/ci.md)
+- **AI agents**: `claude mcp add kiriwake -- kiriwake mcp` makes it available to Claude Code and similar tools. The agent can run the loop "record → suggest → add tests → record again → check the split" on its own. → [docs/agents.md](docs/agents.md)
+- **Skill for AI agents**: `kiriwake skill` writes [skills/kiriwake/SKILL.md](skills/kiriwake/SKILL.md) to the project's `.claude/skills/kiriwake/` (`--dest` for another place, `--print` to only print it). With it in place, an agent reads how to use kiriwake when it writes tests and when tests fail. It includes examples of metamorphic tests in four languages.
+- **Before fixing a bug**: when a test fails, `kiriwake next` shows how many suspects remain and lets you run or write first the test that narrows them most. Pass a nightly full-suite matrix as `--baseline` and the existing tests you have not run yet become candidates.
 
-## 文書
+## Documentation
 
-- [docs/configuration.md](docs/configuration.md) 設定
-- [docs/adapters.md](docs/adapters.md) 言語・テストフレームワークごとの使い方と、未対応言語のつなぎ方
-- [docs/ci.md](docs/ci.md) GitHub Actions など CI での使い方
-- [docs/agents.md](docs/agents.md) AIエージェント（MCP / CLI）での使い方
-- [docs/matrix-format.md](docs/matrix-format.md) マトリクス JSON の形式
-- [bench/README.md](bench/README.md) 故障注入で実用性を測るベンチマーク（開発用）
+These documents are in Japanese.
 
-## 限界
+- [docs/configuration.md](docs/configuration.md) Configuration
+- [docs/adapters.md](docs/adapters.md) Per language and test framework, and how to connect an unsupported language
+- [docs/ci.md](docs/ci.md) Using it in CI such as GitHub Actions
+- [docs/agents.md](docs/agents.md) Using it from AI agents (MCP / CLI)
+- [docs/matrix-format.md](docs/matrix-format.md) The matrix JSON format
+- [bench/README.md](bench/README.md) Fault-injection benchmark that measures how useful it is (for development)
 
-- 行カバレッジが元なので、同じ行の中の分岐（`a if c else b`、`&&` の右側など）は区別しません。
-- テストを1つずつ別プロセスで流す `go` と `command` は、テスト数が多いと時間がかかります（`jobs` で並列化）。
-- 組が分かれても、追加したテストの期待値が正しいかは保証しません。期待値は仕様から決めてください。
-- `next` の情報量は「原因は1ブロック」「原因を通るテストは確率 q（既定 0.5）で落ちる」という単純なモデルに基づく目安です。書くべきテストの被覆と、大きな組の「1本で2つに割るテスト」の分かれ方は静的な推定です。
-- `probe` は Python・Rust・Go・JavaScript・TypeScript に対応します。Python + pytest はメモリ上で差し替える高速ワーカー、それ以外はファイルを書き換えてアダプタでそのブロックを通るテストだけを流し、すぐ元に戻します（1変更ずつ順に流すので遅い。中断したら次回の起動時に戻す）。Rust / Go / JS / TS の変更は比較の反転・`&&`/`||`・`true`/`false`・`+ 1`/`- 1`・`if` 条件の先頭の `!` を外す、の機械的な置換で、tree-sitter（`treesitter` extra）があれば構文木の上で演算子だけを変え、構文が通るものだけを使います（ないときはコメントと文字列を除いた文字列置換で、構文は確かめない）。Rust では tree-sitter があるとき、さらに `Some(..)` → `None`、`.min(`/`.max(` の入れ替え、1行の文の削除（`sleep(..)` の呼び出しは除く）も試します。文を消しても気づかれなかった箇所は「確度が低いもの」として最後に分けて並べます（JSON では `weak: true`、件数は `unchecked_weak`）。消した文が同じことを繰り返すだけのこともあるためです。
-- ビルドできなかった変更（`cargo test --no-run` の失敗、`go test` の `[build failed]`、Jest が構文エラーや ts-jest の型エラーでソースを読めない）は「気づかれた」に数えず invalid として記録し、そのブロックの次の変更を試します（`--max-per-block` はこれも含めた数）。`command` アダプタはビルド失敗とテスト失敗を区別できないので、ビルドできない変更も「気づかれた」になります。
-- 1か所の機械的な変更で確かめるので、気づかれた変更があっても、そのブロックが十分に確かめられているとは限りません。
-- メタモルフィック関係はコードの分岐の形から機械的に出した候補です。仕様に照らして成り立つものだけを使ってください。
-- フレーキーなテストや順序に依存するテストは、組の判定を揺らします。
-- 実用性は故障注入（1行の人工的な変更）でしか測っていません。対象は kiriwake 自身・`examples/python-shop`・社内の Rust プロジェクト1つで、本物のバグでの当たり方と他のプロジェクトでの数字は未確認です（測り方と結果は [bench/README.md](bench/README.md)）。
+## Limitations
 
-## 開発
+- It works from line coverage, so branches within one line (`a if c else b`, the right side of `&&`, etc.) are not told apart.
+- The `go` and `command` adapters run each test in its own process, which is slow with many tests (parallelize with `jobs`).
+- Splitting a group says nothing about whether the added test's expected values are right. Take them from the specification.
+- The information gain in `next` is a guide based on a simple model: one faulty block, and a test that runs it fails with probability q (0.5 by default). The coverage of tests to write, and how a "test that splits a large group in two" divides it, are static estimates.
+- `probe` supports Python, Rust, Go, JavaScript and TypeScript. For Python + pytest it uses fast workers that swap code in memory; otherwise it rewrites the file, has the adapter run only the tests that run that block, and restores the file right away (one change at a time, so it is slow; an interrupted run is restored the next time it starts). Changes for Rust / Go / JS / TS are mechanical substitutions: flipping comparisons, `&&`/`||`, `true`/`false`, `+ 1`/`- 1`, and removing a leading `!` from an `if` condition. With tree-sitter (the `treesitter` extra) only the operator is changed on the syntax tree and only changes that parse are used (without it, plain text substitution outside comments and strings, with no syntax check). For Rust with tree-sitter it also tries `Some(..)` → `None`, swapping `.min(`/`.max(`, and deleting a one-line statement (except `sleep(..)` calls). Blocks where only a deleted statement went unnoticed are listed last as weak evidence (`weak: true` in JSON, counted in `unchecked_weak`), because the deleted statement may only repeat what is already done.
+- Changes that do not build (`cargo test --no-run` fails, `[build failed]` from `go test`, Jest cannot load the source because of a syntax error or a ts-jest type error) are not counted as noticed: they are recorded as invalid and the block's next change is tried (`--max-per-block` includes them). The `command` adapter cannot tell a build failure from a test failure, so a change that does not build counts as noticed there.
+- Each check is one mechanical change, so a noticed change does not mean the block is well checked.
+- Metamorphic relations are candidates derived mechanically from the shape of the code's branches. Use only those that hold under the specification.
+- Flaky or order-dependent tests make the groups unstable.
+- Usefulness has only been measured by fault injection (artificial one-line changes), on kiriwake itself, `examples/python-shop` and one in-house Rust project. How it does on real bugs and on other projects is not known yet (method and results in [bench/README.md](bench/README.md)).
+
+## Development
 
 ```bash
 pip install -e ".[dev]"
-pytest              # 単体テスト + 例題プロジェクトでの通し実行（go・cargo があれば Go・Rust も）
+pytest              # unit tests + end-to-end runs on the example projects (Go and Rust too when go and cargo are available)
 ruff check src tests && mypy
 ```
 
-Jest の通し実行は、`examples/js-shop` を別の場所にコピーして `npm install` し、`KIRIWAKE_JEST_EXAMPLE=そのパス pytest` で動きます。
+The Jest end-to-end run works by copying `examples/js-shop` somewhere else, running `npm install` there, and running `KIRIWAKE_JEST_EXAMPLE=<that path> pytest`.
 
-## ライセンス
+## License
 
-Apache License 2.0（[LICENSE](LICENSE)）。
+Apache License 2.0 ([LICENSE](LICENSE)).
